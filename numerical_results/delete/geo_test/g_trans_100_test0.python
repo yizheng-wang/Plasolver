@@ -1,0 +1,10 @@
+#!/bin/bash
+#SBATCH -J g_100_test0
+#SBATCH -p a01
+#SBATCH -N 1
+#SBATCH -o stdout.g_100_test0
+#SBATCH -e stderr.g_100_test0
+#SBATCH --no-requeue
+#SBATCH --gres=gpu:1 #根据需要设置，只使用CPU此行省略
+ 
+python train.py --resolutions 100 --test-fraction 0.0 --output-dir runs/transolver_pino_material_nodes/100/pdes/displacement_cycling_plasticity_test0

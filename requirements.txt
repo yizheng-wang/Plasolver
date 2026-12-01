@@ -1,0 +1,8 @@
+# Core 2D/3D simulation, training, and evaluation dependencies.
+# Install an appropriate PyTorch build for your hardware before this file.
+numpy>=1.26
+scipy>=1.11
+torch>=2.1
+h5py>=3.10
+matplotlib>=3.8
+einops>=0.7

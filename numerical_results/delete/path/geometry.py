@@ -1,0 +1,336 @@
+from dataclasses import dataclass
+
+import numpy as np
+
+
+@dataclass
+class MeshData:
+    coordinates: np.ndarray
+    connectivity: np.ndarray
+    element_dofs: np.ndarray
+    gauss_b: np.ndarray
+    det_j: np.ndarray
+    gauss_coordinates: np.ndarray
+
+
+def make_background_mesh(nx=32, ny=32, length=4.0, height=4.0):
+    xs = np.linspace(0.0, length, nx + 1)
+    ys = np.linspace(0.0, height, ny + 1)
+    coordinates = np.array([[x, y] for y in ys for x in xs], dtype=np.float64)
+
+    def node(i, j):
+        return j * (nx + 1) + i
+
+    connectivity = []
+    for j in range(ny):
+        for i in range(nx):
+            lower_left = node(i, j)
+            lower_right = node(i + 1, j)
+            upper_right = node(i + 1, j + 1)
+            upper_left = node(i, j + 1)
+            connectivity.append([lower_left, lower_right, upper_right, upper_left])
+    connectivity = np.asarray(connectivity, dtype=np.int64)
+    element_dofs = np.stack(
+        [2 * connectivity, 2 * connectivity + 1], axis=-1
+    ).reshape(len(connectivity), 8)
+    gauss_b, det_j, gauss_coordinates = precompute_q4(coordinates, connectivity)
+    return MeshData(
+        coordinates, connectivity, element_dofs, gauss_b, det_j, gauss_coordinates
+    )
+
+
+def precompute_q4(coordinates, connectivity):
+    n_elem = len(connectivity)
+    element_xy = coordinates[connectivity]
+    gauss = 1.0 / np.sqrt(3.0)
+    gauss_points = np.array(
+        [
+            [-gauss, -gauss],
+            [gauss, -gauss],
+            [gauss, gauss],
+            [-gauss, gauss],
+        ],
+        dtype=np.float64,
+    )
+    b_all = np.zeros((n_elem, len(gauss_points), 4, 8), dtype=np.float64)
+    det_all = np.zeros((n_elem, len(gauss_points)), dtype=np.float64)
+    coord_all = np.zeros((n_elem, len(gauss_points), 2), dtype=np.float64)
+
+    x = element_xy[:, :, 0]
+    y = element_xy[:, :, 1]
+    for index, (xi, eta) in enumerate(gauss_points):
+        shape = 0.25 * np.array(
+            [
+                (1.0 - xi) * (1.0 - eta),
+                (1.0 + xi) * (1.0 - eta),
+                (1.0 + xi) * (1.0 + eta),
+                (1.0 - xi) * (1.0 + eta),
+            ],
+            dtype=np.float64,
+        )
+        dxi = 0.25 * np.array(
+            [-(1.0 - eta), 1.0 - eta, 1.0 + eta, -(1.0 + eta)],
+            dtype=np.float64,
+        )
+        deta = 0.25 * np.array(
+            [-(1.0 - xi), -(1.0 + xi), 1.0 + xi, 1.0 - xi],
+            dtype=np.float64,
+        )
+
+        dx_dxi = x @ dxi
+        dy_dxi = y @ dxi
+        dx_deta = x @ deta
+        dy_deta = y @ deta
+        det = dx_dxi * dy_deta - dx_deta * dy_dxi
+        if np.any(det <= 0.0):
+            raise ValueError("Background mesh contains a non-positive quadrilateral.")
+
+        grad_x = (dy_deta[:, None] * dxi[None] - dy_dxi[:, None] * deta[None]) / det[:, None]
+        grad_y = (-dx_deta[:, None] * dxi[None] + dx_dxi[:, None] * deta[None]) / det[:, None]
+
+        b_all[:, index, 0, 0::2] = grad_x
+        b_all[:, index, 1, 1::2] = grad_y
+        b_all[:, index, 3, 0::2] = 0.5 * grad_y
+        b_all[:, index, 3, 1::2] = 0.5 * grad_x
+        det_all[:, index] = det
+        coord_all[:, index] = np.einsum("n,eni->ei", shape, element_xy)
+
+    return b_all, det_all, coord_all
+
+
+def precompute_t3(coordinates, connectivity):
+    n_elem = len(connectivity)
+    element_xy = coordinates[connectivity]
+    x1 = element_xy[:, 0, 0]
+    y1 = element_xy[:, 0, 1]
+    x2 = element_xy[:, 1, 0]
+    y2 = element_xy[:, 1, 1]
+    x3 = element_xy[:, 2, 0]
+    y3 = element_xy[:, 2, 1]
+    det = (x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1)
+    if np.any(det <= 0.0):
+        raise ValueError("Background mesh contains a non-positive triangle.")
+
+    grad = np.empty((n_elem, 3, 2), dtype=np.float64)
+    grad[:, 0, 0] = (y2 - y3) / det
+    grad[:, 0, 1] = (x3 - x2) / det
+    grad[:, 1, 0] = (y3 - y1) / det
+    grad[:, 1, 1] = (x1 - x3) / det
+    grad[:, 2, 0] = (y1 - y2) / det
+    grad[:, 2, 1] = (x2 - x1) / det
+
+    b = np.zeros((n_elem, 4, 6), dtype=np.float64)
+    b[:, 0, 0::2] = grad[:, :, 0]
+    b[:, 1, 1::2] = grad[:, :, 1]
+    b[:, 3, 0::2] = 0.5 * grad[:, :, 1]
+    b[:, 3, 1::2] = 0.5 * grad[:, :, 0]
+
+    b_all = b[:, None]
+    det_all = (0.5 * det)[:, None]
+    coord_all = element_xy.mean(axis=1)[:, None]
+    return b_all, det_all, coord_all
+
+
+def sample_grf_hole(rng, modes=8):
+    r0 = rng.uniform(0.58, 0.72)
+    amplitude = rng.uniform(0.12, 0.30)
+    frequencies = np.arange(1, modes + 1, dtype=np.float64)
+    decay = frequencies ** -1.7
+    cosine = rng.normal(size=modes) * decay
+    sine = rng.normal(size=modes) * decay
+    theta_ref = np.linspace(-np.pi, np.pi, 4096, endpoint=False)
+    field = evaluate_grf(theta_ref, cosine, sine)
+    scale = max(float(np.std(field)), 1e-12)
+    cosine /= scale
+    sine /= scale
+    return r0, amplitude, cosine, sine
+
+
+def evaluate_grf(theta, cosine, sine):
+    frequency = np.arange(1, len(cosine) + 1, dtype=np.float64)
+    return np.sum(
+        cosine * np.cos(theta[..., None] * frequency)
+        + sine * np.sin(theta[..., None] * frequency),
+        axis=-1,
+    )
+
+
+def hole_radius(theta, r0, amplitude, cosine, sine):
+    return np.clip(
+        r0 * (1.0 + amplitude * evaluate_grf(theta, cosine, sine)), 0.45, 0.90
+    )
+
+
+def build_grf_geometry(mesh, rng, length=4.0, height=4.0, max_attempts=100):
+    center = np.array([length / 2.0, height / 2.0])
+    for _ in range(max_attempts):
+        r0, amplitude, cosine, sine = sample_grf_hole(rng)
+        gp_relative = mesh.gauss_coordinates - center
+        gp_theta = np.arctan2(gp_relative[..., 1], gp_relative[..., 0])
+        gp_radius = np.linalg.norm(gp_relative, axis=-1)
+        boundary = hole_radius(gp_theta, r0, amplitude, cosine, sine)
+        element_mask = np.all(gp_radius >= boundary, axis=1)
+
+        node_mask = np.zeros(len(mesh.coordinates), dtype=bool)
+        node_mask[np.unique(mesh.connectivity[element_mask])] = True
+        if not _valid_geometry(mesh, element_mask, node_mask, length, height):
+            continue
+
+        return {
+            "element_mask": element_mask,
+            "node_mask": node_mask,
+            "r0": r0,
+            "amplitude": amplitude,
+            "cosine": cosine,
+            "sine": sine,
+        }
+    raise RuntimeError("Unable to sample a valid GRF-hole geometry.")
+
+
+def build_center_circle_geometry(mesh, length=4.0, height=4.0, radius=0.65):
+    center = np.array([length / 2.0, height / 2.0])
+    gp_radius = np.linalg.norm(mesh.gauss_coordinates - center, axis=-1)
+    element_mask = np.all(gp_radius >= radius, axis=1)
+    node_mask = np.zeros(len(mesh.coordinates), dtype=bool)
+    node_mask[np.unique(mesh.connectivity[element_mask])] = True
+    if not _valid_geometry(mesh, element_mask, node_mask, length, height):
+        raise RuntimeError("Center circular-hole geometry is not valid.")
+    return {
+        "element_mask": element_mask,
+        "node_mask": node_mask,
+        "r0": radius,
+        "amplitude": 0.0,
+        "cosine": np.zeros(1, dtype=np.float64),
+        "sine": np.zeros(1, dtype=np.float64),
+    }
+
+
+def build_quarter_circle_geometry(mesh, length=4.0, height=4.0, radius=0.65):
+    node_radius = np.linalg.norm(mesh.coordinates[mesh.connectivity], axis=-1)
+    element_mask = np.all(node_radius >= radius, axis=1)
+    node_mask = np.zeros(len(mesh.coordinates), dtype=bool)
+    node_mask[np.unique(mesh.connectivity[element_mask])] = True
+    if not _valid_geometry(mesh, element_mask, node_mask, length, height):
+        raise RuntimeError("Quarter circular-hole geometry is not valid.")
+    return {
+        "element_mask": element_mask,
+        "node_mask": node_mask,
+        "r0": radius,
+        "amplitude": 0.0,
+        "cosine": np.zeros(1, dtype=np.float64),
+        "sine": np.zeros(1, dtype=np.float64),
+    }
+
+
+def _valid_geometry(mesh, element_mask, node_mask, length, height):
+    if element_mask.sum() == 0:
+        return False
+    coords = mesh.coordinates
+    tol = 1e-12
+    required = [
+        node_mask & np.isclose(coords[:, 0], 0.0, atol=tol),
+        node_mask & np.isclose(coords[:, 0], length, atol=tol),
+        node_mask & np.isclose(coords[:, 1], 0.0, atol=tol),
+        node_mask & np.isclose(coords[:, 1], height, atol=tol),
+    ]
+    if any(not np.any(side) for side in required):
+        return False
+
+    active = np.flatnonzero(element_mask)
+    node_to_elements = {}
+    for element in active:
+        for node in mesh.connectivity[element]:
+            node_to_elements.setdefault(int(node), []).append(int(element))
+    seen = {int(active[0])}
+    frontier = [int(active[0])]
+    while frontier:
+        element = frontier.pop()
+        for node in mesh.connectivity[element]:
+            for neighbor in node_to_elements[int(node)]:
+                if neighbor not in seen:
+                    seen.add(neighbor)
+                    frontier.append(neighbor)
+    return len(seen) == len(active)
+
+
+def interpolate_control_points(values, n_steps=40):
+    control_t = np.linspace(0.0, 1.0, len(values))
+    target_t = np.linspace(0.0, 1.0, n_steps + 1)
+    values = np.asarray(values, dtype=float)
+    if values.ndim == 1:
+        return np.interp(target_t, control_t, values)
+    return np.stack(
+        [
+            np.interp(target_t, control_t, values[:, component])
+            for component in range(values.shape[1])
+        ],
+        axis=-1,
+    )
+
+
+def _nonproportional_loading_points(rng):
+    final = rng.uniform(0.6, 1.0, size=2)
+    fractions = np.sort(rng.uniform(0.18, 0.82, size=3))
+    points = [np.zeros(2, dtype=np.float64)]
+    previous_ratio = None
+    for fraction in fractions:
+        for _ in range(100):
+            weights = rng.uniform(0.25, 1.25, size=2)
+            point = final * fraction * weights
+            point = np.minimum(point, final * 0.95)
+            point = np.maximum(point, points[-1] + 0.03)
+            ratio = point[1] / max(point[0], 1e-12)
+            if previous_ratio is None or abs(np.log(ratio / previous_ratio)) > 0.12:
+                previous_ratio = ratio
+                points.append(point)
+                break
+        else:
+            points.append(final * fraction)
+    points.append(final)
+    return np.asarray(points, dtype=np.float64)
+
+
+def _loading_unloading_points(rng):
+    peak = rng.uniform(0.65, 1.0, size=2)
+    first_turn = peak * rng.uniform([0.25, 0.55], [0.55, 0.9])
+    second_turn = peak * rng.uniform([0.55, 0.25], [0.9, 0.55])
+    unload = peak * rng.uniform(0.0, 0.3, size=2)
+    reload = peak * rng.uniform(0.45, 0.85, size=2)
+    return np.asarray(
+        [
+            [0.0, 0.0],
+            first_turn,
+            second_turn,
+            peak,
+            unload,
+            reload,
+        ],
+        dtype=np.float64,
+    )
+
+
+def _cycling_polygon_points(rng):
+    vertex_count = int(rng.integers(3, 7))
+    angles = np.sort(rng.uniform(0.0, 2.0 * np.pi, size=vertex_count))
+    radii = rng.uniform(0.45, 1.0, size=vertex_count)
+    vertices = np.stack(
+        (radii * np.cos(angles), radii * np.sin(angles)),
+        axis=-1,
+    )
+    if np.max(np.linalg.norm(vertices, axis=1)) < 0.6:
+        vertices[np.argmax(np.linalg.norm(vertices, axis=1))] *= 1.5
+    start_index = int(np.argmin(np.linalg.norm(vertices - np.array([0.6, 0.0]), axis=1)))
+    vertices = np.roll(vertices, -start_index, axis=0)
+    return np.vstack((np.zeros(2), vertices, vertices[0], np.zeros(2)))
+
+
+def make_load_path(path_type, rng, n_steps=40):
+    if path_type == "nonproportional":
+        values = _nonproportional_loading_points(rng)
+    elif path_type == "loading_unloading":
+        values = _loading_unloading_points(rng)
+    elif path_type == "cycling":
+        values = _cycling_polygon_points(rng)
+    else:
+        raise ValueError("Unknown load path type: " + str(path_type))
+    return interpolate_control_points(values, n_steps)

@@ -1,0 +1,9 @@
+-r requirements.txt
+
+# DEM comparisons and VTK visualization.
+meshio
+pyvista
+
+# Re-extracting cartoon contours from the included source assets.
+opencv-python
+PyMuPDF

@@ -1,0 +1,12 @@
+#!/bin/bash
+#SBATCH -J material
+#SBATCH -p a01
+#SBATCH -N 1
+#SBATCH -o stdout.material
+#SBATCH -e stderr.material
+#SBATCH --no-requeue
+#SBATCH --gres=gpu:1 #根据需要设置，只使用CPU此行省略
+ 
+python generate_dataset.py
+
+python train.py --training-mode physics

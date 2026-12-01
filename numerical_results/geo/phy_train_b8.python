@@ -1,0 +1,10 @@
+#!/bin/bash
+#SBATCH -J phy_b8
+#SBATCH -p a01
+#SBATCH -N 1
+#SBATCH -o stdout.phy_b8
+#SBATCH -e stderr.phy_b8
+#SBATCH --no-requeue
+#SBATCH --gres=gpu:1 #根据需要设置，只使用CPU此行省略
+ 
+python train.py --training-mode physics --batch-size 8 --output-dir runs/phy_b8

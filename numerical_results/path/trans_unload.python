@@ -1,0 +1,11 @@
+#!/bin/bash
+#SBATCH -J unload
+#SBATCH -p a01
+#SBATCH -N 1
+#SBATCH -o stdout.unload
+#SBATCH -e stderr.unload
+#SBATCH --no-requeue
+#SBATCH --gres=gpu:1 #根据需要设置，只使用CPU此行省略
+ 
+python generate_dataset.py --path-type loading_unloading 
+python train.py --data data/100/displacement_loading_unloading_plasticity.h5 

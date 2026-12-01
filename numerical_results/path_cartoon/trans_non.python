@@ -1,0 +1,11 @@
+#!/bin/bash
+#SBATCH -J non
+#SBATCH -p a01
+#SBATCH -N 1
+#SBATCH -o stdout.non
+#SBATCH -e stderr.non
+#SBATCH --no-requeue
+#SBATCH --gres=gpu:1 #根据需要设置，只使用CPU此行省略
+ 
+python generate_dataset.py --path-type nonproportional 
+python train.py --data data/100/displacement_nonproportional_plasticity.h5 
